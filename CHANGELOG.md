@@ -19,6 +19,13 @@ an audit can always name the build that produced it.
 
 ## [Unreleased]
 
+### Security
+
+- `Microsoft.Data.SqlClient` 7.0.1 → 7.1.2, which brings `System.Security.Cryptography.Pkcs`
+  9.0.21. The 9.0.13 it used to pull in is flagged by GHSA-846f-f764-76mx (high) and
+  GHSA-2fmv-rv2c-59x7 (moderate), and the CI build, which runs with `-warnaserror`, failed on
+  the NuGet audit warning.
+
 ## [0.5.1] - 2026-12-03
 
 ### Changed
