@@ -27,8 +27,15 @@ an audit can always name the build that produced it.
   execution and per parameter, and merges signatures with a single `INSERT … ON CONFLICT`
   per batch instead of one upsert per execution. Nothing stored changes: `first_seen_at` and
   the signature text still come from the first arrival, `last_seen_at` from the last arrival.
-  Measured on a 160 MB upgrade trace (121,423 events): 22 min before, 261 s after, build
-  included. On the storage layer alone, 20,000 rows took 376 s before.
+  On the storage layer alone, 20,000 rows took 376 s before.
+- `import` no longer reads a whole `.xel` file into memory before handling its first event.
+  Reading runs on its own task, at most 10,000 events ahead of ingestion, so memory no longer
+  grows with the file: a 1 GB upgrade trace of 760,000 events held over 4 GB before.
+- `import` normalizes each batch of statements in parallel, one worker per logical processor
+  by default (`IngestionOptions.NormalizeParallelism`), and normalizes a repeated statement
+  text once. Rows are still written in arrival order, so nothing stored changes.
+- Together, on a 160 MB upgrade trace (121,423 events): 22 min before, 15 s after, with
+  identical import counters.
 - The GitHub release page carries this file's section for the version, followed by how to
   verify a download against the checksums file, instead of a generated list of commits. A
   tag whose section is missing or empty fails before anything is built.

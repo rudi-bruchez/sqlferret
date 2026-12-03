@@ -6,10 +6,20 @@ namespace SqlFerret.Core.Ingestion;
 public class XelReader
 {
     /// <summary>
+    /// How far reading may run ahead of ingestion. The file used to be read whole before the
+    /// first event was handed over: 760,000 events of an upgrade trace held over 4 GB at once.
+    /// </summary>
+    public const int ReadAheadCapacity = 10_000;
+
+    /// <summary>
     /// Streams events from one or more .xel files in order.
     /// Returns a lazy sequence of (adapter, fileName, perFileOrdinal) tuples.
     /// offset is a 0-based per-file event ordinal (XELite does not expose byte offsets;
     /// this is a documented surrogate for resume/dedup).
+    /// <para>Reading runs on its own task, at most <see cref="ReadAheadCapacity"/> events ahead,
+    /// so <paramref name="onRead"/> and <paramref name="onFileComplete"/> are invoked from that
+    /// task, concurrently with the consumer. <paramref name="onFileComplete"/> fires when the
+    /// file is fully read, which may be before its last events are consumed.</para>
     /// </summary>
     public IEnumerable<(IXeEventData ev, string fileName, long offset)> Read(
         IReadOnlyList<string> files,
@@ -20,27 +30,29 @@ public class XelReader
         {
             var name = Path.GetFileName(file);
             long ordinal = 0;
-            var collected = new List<IXeEventData>();
 
-            var streamer = new XEFileEventStreamer(file);
+            var events = PushStream.Enumerate<IXeEventData>(async (push, ct) =>
+            {
+                long count = 0;
+                var streamer = new XEFileEventStreamer(file);
 
-            // XELite is push/async; ReadEventStream takes:
-            //   Func<Task>         headerReadCallback  (called once when header is parsed)
-            //   Func<IXEvent,Task> eventCallback       (called per event)
-            //   CancellationToken
-            streamer.ReadEventStream(
-                () => Task.CompletedTask,
-                xevent =>
-                {
-                    collected.Add(new XeEventDataAdapter(xevent));
-                    onRead?.Invoke(name, collected.Count);   // live read-phase progress
-                    return Task.CompletedTask;
-                },
-                CancellationToken.None).GetAwaiter().GetResult();
+                // XELite is push/async; ReadEventStream takes:
+                //   Func<Task>         headerReadCallback  (called once when header is parsed)
+                //   Func<IXEvent,Task> eventCallback       (called per event)
+                //   CancellationToken
+                await streamer.ReadEventStream(
+                    () => Task.CompletedTask,
+                    xevent =>
+                    {
+                        onRead?.Invoke(name, ++count);   // live read-phase progress
+                        return push(new XeEventDataAdapter(xevent));
+                    },
+                    ct);
 
-            onFileComplete?.Invoke(name, collected.Count);   // exact count for calibration
+                onFileComplete?.Invoke(name, count);   // exact count for calibration
+            }, ReadAheadCapacity);
 
-            foreach (var ev in collected)
+            foreach (var ev in events)
                 yield return (ev, name, ordinal++);
         }
     }

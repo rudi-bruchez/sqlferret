@@ -261,8 +261,7 @@ public sealed partial class DuckDbProject : IDisposable
             c.CommandText = """
               CREATE TEMP TABLE IF NOT EXISTS signature_stage (
                 normalized_hash TEXT, normalized_sql TEXT, statement_kind TEXT, primary_table TEXT,
-                target_object TEXT, normalizer_version INTEGER, first_seen_at TIMESTAMP,
-                last_seen_at TIMESTAMP);
+                target_object TEXT, first_seen_at TIMESTAMP, last_seen_at TIMESTAMP);
               DELETE FROM signature_stage;
               """;
             c.ExecuteNonQuery();
@@ -275,7 +274,7 @@ public sealed partial class DuckDbProject : IDisposable
                 var n = first[h].Normalized;
                 stage.CreateRow()
                     .AppendValue(h).AppendValue(n.NormalizedSql).AppendValue(n.StatementKind)
-                    .AppendValue(n.PrimaryTable).AppendValue(n.TargetObject).AppendValue(QueryNormalizer.Version)
+                    .AppendValue(n.PrimaryTable).AppendValue(n.TargetObject)
                     .AppendValue(first[h].Event.CapturedAt).AppendValue(last[h])
                     .EndRow();
             }
@@ -288,10 +287,13 @@ public sealed partial class DuckDbProject : IDisposable
                 (normalized_hash, normalized_sql, statement_kind, primary_table,
                  target_object, normalizer_version, first_seen_at, last_seen_at)
           SELECT normalized_hash, normalized_sql, statement_kind, primary_table,
-                 target_object, normalizer_version, first_seen_at, last_seen_at
+                 target_object, $ver, first_seen_at, last_seen_at
           FROM signature_stage
           ON CONFLICT (normalized_hash) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at
           """;
+        // La version passe en paramètre, pas par l'appender : une constante int y choisit la
+        // surcharge AppendValue(sbyte?) et n'écrit qu'un octet dans une colonne INTEGER.
+        Add(merge, "$ver", QueryNormalizer.Version);
         merge.ExecuteNonQuery();
     }
 

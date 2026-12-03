@@ -1,4 +1,5 @@
 // src/SqlFerret.Core/Ingestion/IngestionService.cs
+using System.Collections.Concurrent;
 using SqlFerret.Core.Filtering;
 using SqlFerret.Core.Model;
 using SqlFerret.Core.Normalization;
@@ -46,6 +47,38 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
         var planThresholds = new SqlFerret.Core.Plans.PlanFindingThresholds();
         string currentFile = "";
         var buffer = new List<PreparedRow>(options.BatchSize);
+        // Statements wait here until a batch is full, then are normalized in parallel and
+        // written in arrival order. Normalization was the ingest thread's main cost: two full
+        // ScriptDom parses per event, on one core out of all those available.
+        var pending = new List<ExecutionEvent>(options.BatchSize);
+        int parallelism = options.NormalizeParallelism > 0 ? options.NormalizeParallelism : Environment.ProcessorCount;
+        var cache = new ConcurrentDictionary<string, NormalizedQuery>(StringComparer.Ordinal);
+
+        void FlushStatements()
+        {
+            var prepared = new (NormalizedQuery Nq, string Text, NormalizedQuery Safe, bool SanitizeFailed)[pending.Count];
+            Parallel.For(0, pending.Count, new ParallelOptions { MaxDegreeOfParallelism = parallelism }, i =>
+            {
+                var raw = pending[i].SqlTextRaw;
+                var nq = NormalizeCached(raw, cache);
+                // Sanitize before the row is built, so unredacted literals never reach storage.
+                // safe carries the substituted NormalizedSql: on tokenize failure the normalizer's
+                // fallback leaves literals intact, and normalized_queries lives in the same file.
+                var (text, safe, failed) = SqlTextSanitizer.Apply(raw, nq, options.SqlText);
+                prepared[i] = (nq, text, safe, failed);
+            });
+
+            for (int i = 0; i < pending.Count; i++)
+            {
+                var (nq, text, safe, sanitizeFailed) = prepared[i];
+                if (nq.TokenizeFailed) tokenizeFailures++;
+                if (sanitizeFailed) sqlTextSanitizeFailures++;
+                buffer.Add(new PreparedRow(pending[i] with { SqlTextRaw = text }, safe, RedactParams(pending[i])));
+            }
+            pending.Clear();
+            project.InsertBatch(runId, buffer);
+            buffer.Clear();
+        }
         // Plafond du tampon de diagnostics quand aucun cycle ne se ferme. Il suit la taille de
         // lot choisie par l'operateur : un cycle reel porte quatre a six echantillons, donc dix
         // lots sont trois ordres de grandeur au-dessus et ne peuvent pas couper une capture saine.
@@ -184,26 +217,16 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
             if (e.EventClass == EventClass.Unknown || string.IsNullOrEmpty(e.SqlTextRaw)) { unmapped++; continue; }
             if (!_ingestKeep(e)) { cleaned++; continue; }
 
-            var nq = QueryNormalizer.Normalize(e.SqlTextRaw);
-            if (nq.TokenizeFailed) tokenizeFailures++;
-
-            // Sanitize before the row is built, so unredacted literals never reach storage.
-            // safeNq carries the substituted NormalizedSql: on tokenize failure the normalizer's
-            // fallback leaves literals intact, and normalized_queries lives in the same file.
-            var (sqlText, safeNq, sanitizeFailed) =
-                SqlTextSanitizer.Apply(e.SqlTextRaw, nq, options.SqlText);
-            if (sanitizeFailed) sqlTextSanitizeFailures++;
-
-            buffer.Add(new PreparedRow(e with { SqlTextRaw = sqlText }, safeNq, RedactParams(e)));
+            pending.Add(e);
             mapped++;
 
-            if (buffer.Count >= options.BatchSize)
+            if (pending.Count >= options.BatchSize)
             {
-                project.InsertBatch(runId, buffer); buffer.Clear();
+                FlushStatements();
                 progress?.Report(new IngestionProgress(read, mapped, unmapped, cleaned, tokenizeFailures, currentFile));
             }
         }
-        if (buffer.Count > 0) project.InsertBatch(runId, buffer);
+        if (pending.Count > 0) FlushStatements();
         if (planBuffer.Count > 0) project.InsertPlanProfileBatch(runId, planBuffer);
         if (diagSamples.Count > 0)
             project.InsertHealthCycles(runId, HealthCycleGrouper.Group(diagSamples));
@@ -219,6 +242,28 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
             sqlTextSanitizeFailures,
             serverDiagnostics, serverDiagnosticsUnhandled, serverDiagnosticsParseFailures,
             embeddedBlocking, embeddedBlockingFailures);
+    }
+
+    /// <summary>Texts above this length are normalized every time: they are DDL and module
+    /// bodies, rarely repeated, and caching them would hold the large ones in memory.</summary>
+    private const int MaxCachedTextLength = 16 * 1024;
+
+    /// <summary>Past this many distinct texts the cache starts over, which bounds its memory on
+    /// a capture where nothing repeats.</summary>
+    private const int MaxCachedTexts = 100_000;
+
+    /// <summary>
+    /// QueryNormalizer is a pure function of the text, so a text seen before is not parsed
+    /// again: a service polling with the same statement every few seconds is normalized once.
+    /// </summary>
+    private static NormalizedQuery NormalizeCached(string raw, ConcurrentDictionary<string, NormalizedQuery> cache)
+    {
+        if (raw.Length > MaxCachedTextLength) return QueryNormalizer.Normalize(raw);
+        if (cache.TryGetValue(raw, out var hit)) return hit;
+        var nq = QueryNormalizer.Normalize(raw);
+        if (cache.Count >= MaxCachedTexts) cache.Clear();
+        cache.TryAdd(raw, nq);
+        return nq;
     }
 
     private PreparedBlockingReport Prepare(BlockingReport rep, string? rawXml)
