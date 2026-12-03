@@ -193,64 +193,106 @@ public sealed partial class DuckDbProject : IDisposable
         return ++_nextExecutionId;
     }
 
+    /// <summary>
+    /// Écrit un lot d'exécutions, leurs paramètres et leurs signatures dans une transaction.
+    /// Exécutions et paramètres passent par l'appender DuckDB ; les signatures sont réduites en
+    /// mémoire à une ligne par empreinte, puis fusionnées par un seul INSERT … ON CONFLICT.
+    /// L'écriture ligne à ligne qu'elle remplace tenait 53 lignes par seconde.
+    /// Règle conservée : first_seen_at et le reste de la signature viennent de la première
+    /// arrivée, last_seen_at de la dernière arrivée, dans l'ordre du lot et non dans le temps.
+    /// </summary>
     public void InsertBatch(long runId, IReadOnlyList<PreparedRow> rows)
     {
+        if (rows.Count == 0) return;
         using var tx = Connection.BeginTransaction();
-        foreach (var r in rows)
+        using (var executions = Connection.CreateAppender("executions"))
+        using (var parameters = Connection.CreateAppender("execution_parameters"))
         {
-            long id = NextExecutionId();
-            InsertExecution(tx, id, runId, r);
-            UpsertSignature(tx, r);
-            foreach (var p in r.Parameters) InsertParameter(tx, id, p);
+            foreach (var r in rows)
+            {
+                long id = NextExecutionId();
+                AppendExecution(executions, id, runId, r);
+                foreach (var p in r.Parameters) AppendParameter(parameters, id, p);
+            }
         }
+        MergeSignatures(tx, rows);
         tx.Commit();
     }
 
-    private void InsertExecution(DuckDBTransaction tx, long id, long runId, PreparedRow r)
+    private static void AppendExecution(DuckDBAppender a, long id, long runId, PreparedRow r)
     {
         var e = r.Event;
-        using var c = Connection.CreateCommand(); c.Transaction = tx;
-        c.CommandText = """
-          INSERT INTO executions VALUES ($id,$run,$ts,$en,$ec,$obj,$sys,$db,$login,$host,$app,$sid,
-            $dur,$cpu,$lr,$pr,$w,$rows,$qh,$qph,$raw,$nh,$file,$off)
-          """;
-        Add(c, "$id", id); Add(c, "$run", runId); Add(c, "$ts", e.CapturedAt); Add(c, "$en", e.EventName);
-        Add(c, "$ec", e.EventClass.ToString()); Add(c, "$obj", (object?)e.ObjectName); Add(c, "$sys", e.IsSystem);
-        Add(c, "$db", (object?)e.DatabaseName); Add(c, "$login", (object?)e.LoginName);
-        Add(c, "$host", (object?)e.ClientHostname); Add(c, "$app", (object?)e.ClientAppName);
-        Add(c, "$sid", (object?)e.SessionId); Add(c, "$dur", (object?)e.DurationUs); Add(c, "$cpu", (object?)e.CpuTimeUs);
-        Add(c, "$lr", (object?)e.LogicalReads); Add(c, "$pr", (object?)e.PhysicalReads); Add(c, "$w", (object?)e.Writes);
-        Add(c, "$rows", (object?)e.RowCount); Add(c, "$qh", (object?)e.QueryHash); Add(c, "$qph", (object?)e.QueryPlanHash);
-        Add(c, "$raw", e.SqlTextRaw); Add(c, "$nh", r.Normalized.NormalizedHash);
-        Add(c, "$file", e.XeFileName); Add(c, "$off", e.FileOffset);
-        c.ExecuteNonQuery();
+        a.CreateRow()
+            .AppendValue(id).AppendValue(runId).AppendValue(e.CapturedAt).AppendValue(e.EventName)
+            .AppendValue(e.EventClass.ToString()).AppendValue(e.ObjectName).AppendValue(e.IsSystem)
+            .AppendValue(e.DatabaseName).AppendValue(e.LoginName).AppendValue(e.ClientHostname)
+            .AppendValue(e.ClientAppName).AppendValue(e.SessionId).AppendValue(e.DurationUs)
+            .AppendValue(e.CpuTimeUs).AppendValue(e.LogicalReads).AppendValue(e.PhysicalReads)
+            .AppendValue(e.Writes).AppendValue(e.RowCount).AppendValue(e.QueryHash)
+            .AppendValue(e.QueryPlanHash).AppendValue(e.SqlTextRaw).AppendValue(r.Normalized.NormalizedHash)
+            .AppendValue(e.XeFileName).AppendValue(e.FileOffset)
+            .EndRow();
     }
 
-    private void UpsertSignature(DuckDBTransaction tx, PreparedRow r)
+    private static void AppendParameter(DuckDBAppender a, long execId, PreparedParameter p) =>
+        a.CreateRow()
+            .AppendValue(execId).AppendValue(p.Ordinal).AppendValue(p.Name).AppendValue(p.SourceKind)
+            .AppendValue(p.TypeGuess).AppendValue(p.Value).AppendValue(p.Redacted).AppendValue(p.Truncated)
+            .AppendValue(p.Confidence)
+            .EndRow();
+
+    private void MergeSignatures(DuckDBTransaction tx, IReadOnlyList<PreparedRow> rows)
     {
-        var n = r.Normalized;
-        using var c = Connection.CreateCommand(); c.Transaction = tx;
-        c.CommandText = """
+        // Une entrée par empreinte, dans l'ordre de première arrivée : la première ligne porte
+        // la signature et first_seen_at, la dernière arrivée donne last_seen_at.
+        var order = new List<string>();
+        var first = new Dictionary<string, PreparedRow>(StringComparer.Ordinal);
+        var last = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        foreach (var r in rows)
+        {
+            var h = r.Normalized.NormalizedHash;
+            if (first.TryAdd(h, r)) order.Add(h);
+            last[h] = r.Event.CapturedAt;
+        }
+
+        using (var c = Connection.CreateCommand())
+        {
+            c.Transaction = tx;
+            c.CommandText = """
+              CREATE TEMP TABLE IF NOT EXISTS signature_stage (
+                normalized_hash TEXT, normalized_sql TEXT, statement_kind TEXT, primary_table TEXT,
+                target_object TEXT, normalizer_version INTEGER, first_seen_at TIMESTAMP,
+                last_seen_at TIMESTAMP);
+              DELETE FROM signature_stage;
+              """;
+            c.ExecuteNonQuery();
+        }
+
+        using (var stage = Connection.CreateAppender("temp", "main", "signature_stage"))
+        {
+            foreach (var h in order)
+            {
+                var n = first[h].Normalized;
+                stage.CreateRow()
+                    .AppendValue(h).AppendValue(n.NormalizedSql).AppendValue(n.StatementKind)
+                    .AppendValue(n.PrimaryTable).AppendValue(n.TargetObject).AppendValue(QueryNormalizer.Version)
+                    .AppendValue(first[h].Event.CapturedAt).AppendValue(last[h])
+                    .EndRow();
+            }
+        }
+
+        using var merge = Connection.CreateCommand();
+        merge.Transaction = tx;
+        merge.CommandText = """
           INSERT INTO normalized_queries
                 (normalized_hash, normalized_sql, statement_kind, primary_table,
                  target_object, normalizer_version, first_seen_at, last_seen_at)
-          VALUES ($h,$sql,$kind,$tbl,$obj,$ver,$ts,$ts)
+          SELECT normalized_hash, normalized_sql, statement_kind, primary_table,
+                 target_object, normalizer_version, first_seen_at, last_seen_at
+          FROM signature_stage
           ON CONFLICT (normalized_hash) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at
           """;
-        Add(c, "$h", n.NormalizedHash); Add(c, "$sql", n.NormalizedSql); Add(c, "$kind", n.StatementKind);
-        Add(c, "$tbl", (object?)n.PrimaryTable); Add(c, "$obj", (object?)n.TargetObject);
-        Add(c, "$ver", QueryNormalizer.Version); Add(c, "$ts", r.Event.CapturedAt);
-        c.ExecuteNonQuery();
-    }
-
-    private void InsertParameter(DuckDBTransaction tx, long execId, PreparedParameter p)
-    {
-        using var c = Connection.CreateCommand(); c.Transaction = tx;
-        c.CommandText = "INSERT INTO execution_parameters VALUES ($id,$ord,$name,$sk,$tg,$val,$red,$trunc,$conf)";
-        Add(c, "$id", execId); Add(c, "$ord", p.Ordinal); Add(c, "$name", (object?)p.Name); Add(c, "$sk", p.SourceKind);
-        Add(c, "$tg", (object?)p.TypeGuess); Add(c, "$val", p.Value); Add(c, "$red", p.Redacted);
-        Add(c, "$trunc", p.Truncated); Add(c, "$conf", p.Confidence);
-        c.ExecuteNonQuery();
+        merge.ExecuteNonQuery();
     }
 
     public void FinishRun(long runId, long read, long mapped, long unmapped, long cleaned,

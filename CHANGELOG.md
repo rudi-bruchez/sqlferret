@@ -19,8 +19,16 @@ an audit can always name the build that produced it.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-03
+
 ### Changed
 
+- `import` writes each batch through the DuckDB appender instead of one `INSERT` per
+  execution and per parameter, and merges signatures with a single `INSERT … ON CONFLICT`
+  per batch instead of one upsert per execution. Nothing stored changes: `first_seen_at` and
+  the signature text still come from the first arrival, `last_seen_at` from the last arrival.
+  Measured on a 160 MB upgrade trace (121,423 events): 22 min before, 261 s after, build
+  included. On the storage layer alone, 20,000 rows took 376 s before.
 - The GitHub release page carries this file's section for the version, followed by how to
   verify a download against the checksums file, instead of a generated list of commits. A
   tag whose section is missing or empty fails before anything is built.
@@ -260,6 +268,7 @@ no .NET runtime, no agent on the SQL Server.
 - **`project.json` recorded `ToolVersion: 1.0.0.0`** — an SDK default nobody chose — for
   every project ever created, so the provenance field said nothing.
 
+[0.5.1]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.1
 [0.5.0]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.0
 [0.4.0]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.4.0
 [0.3.0]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.3.0
