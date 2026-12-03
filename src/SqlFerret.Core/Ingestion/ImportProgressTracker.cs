@@ -5,7 +5,8 @@ namespace SqlFerret.Core.Ingestion;
 /// one ImportProgress stream. Read ticks are throttled to integer-percent changes; the file
 /// fraction is clamped to ≤0.99 during read and snaps to 1.0 only on completion. The overall
 /// fraction is byte-weighted: completed file bytes + the current file's fraction of its bytes.
-/// All callbacks run on the single ingest thread, so no locking is required.
+/// Read ticks arrive from the reader task, ingest ticks from the ingest thread: XelReader reads
+/// ahead on its own task, so every entry point takes the same lock.
 /// </summary>
 public sealed class ImportProgressTracker : IProgress<IngestionProgress>
 {
@@ -14,6 +15,7 @@ public sealed class ImportProgressTracker : IProgress<IngestionProgress>
     private readonly EventCountEstimator _estimator;
     private readonly IProgress<ImportProgress>? _sink;
     private readonly Dictionary<string, (int index, long bytes)> _lookup;
+    private readonly Lock _gate = new();
 
     private long _completedBytes;
     private int _completedCount;
@@ -46,6 +48,11 @@ public sealed class ImportProgressTracker : IProgress<IngestionProgress>
     /// <summary>Called from the read phase as each event is collected from a file.</summary>
     public void OnRead(string fileName, long eventsInFile)
     {
+        lock (_gate) OnReadLocked(fileName, eventsInFile);
+    }
+
+    private void OnReadLocked(string fileName, long eventsInFile)
+    {
         if (_lookup.TryGetValue(fileName, out var info))
         {
             _dispIndex = info.index;
@@ -64,6 +71,11 @@ public sealed class ImportProgressTracker : IProgress<IngestionProgress>
 
     /// <summary>Called once when a file is fully read (exact event count known).</summary>
     public void OnFileComplete(string fileName, long exactEvents)
+    {
+        lock (_gate) OnFileCompleteLocked(fileName, exactEvents);
+    }
+
+    private void OnFileCompleteLocked(string fileName, long exactEvents)
     {
         if (_lookup.TryGetValue(fileName, out var info))
         {
@@ -84,9 +96,12 @@ public sealed class ImportProgressTracker : IProgress<IngestionProgress>
     /// <summary>IProgress&lt;IngestionProgress&gt; — detail counters from the ingest phase.</summary>
     public void Report(IngestionProgress value)
     {
-        _read = value.Read; _mapped = value.Mapped; _unmapped = value.Unmapped;
-        _cleaned = value.Cleaned; _failures = value.TokenizeFailures;
-        Emit();
+        lock (_gate)
+        {
+            _read = value.Read; _mapped = value.Mapped; _unmapped = value.Unmapped;
+            _cleaned = value.Cleaned; _failures = value.TokenizeFailures;
+            Emit();
+        }
     }
 
     private double Overall(double weightedBytes) =>
