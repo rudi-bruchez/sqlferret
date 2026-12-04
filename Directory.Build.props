@@ -12,7 +12,7 @@
     of command and flag stability that this tool is not ready to make.
   -->
   <PropertyGroup>
-    <Version>0.5.1</Version>
+    <Version>0.5.2</Version>
   </PropertyGroup>
 
 </Project>

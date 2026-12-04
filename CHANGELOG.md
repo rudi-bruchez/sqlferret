@@ -19,6 +19,8 @@ an audit can always name the build that produced it.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-04
+
 ### Security
 
 - `Microsoft.Data.SqlClient` 7.0.1 → 7.1.2, which brings `System.Security.Cryptography.Pkcs`
@@ -282,6 +284,7 @@ no .NET runtime, no agent on the SQL Server.
 - **`project.json` recorded `ToolVersion: 1.0.0.0`** — an SDK default nobody chose — for
   every project ever created, so the provenance field said nothing.
 
+[0.5.2]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.2
 [0.5.1]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.1
 [0.5.0]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.0
 [0.4.0]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.4.0
