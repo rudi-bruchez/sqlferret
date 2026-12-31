@@ -54,8 +54,35 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
         int parallelism = options.NormalizeParallelism > 0 ? options.NormalizeParallelism : Environment.ProcessorCount;
         var cache = new ConcurrentDictionary<string, NormalizedQuery>(StringComparer.Ordinal);
 
+        // Rapports de blocage en attente, des deux sources, dans l'ordre d'arrivee. Une transaction
+        // par rapport ecrivait 67 rapports par seconde.
+        var blockingBuffer = new List<PreparedBlockingReport>();
+
+        void FlushBlocking()
+        {
+            project.InsertBlockingBatch(runId, blockingBuffer);
+            blockingBuffer.Clear();
+        }
+
+        void AddBlocking(PreparedBlockingReport report)
+        {
+            blockingBuffer.Add(report);
+            if (blockingBuffer.Count >= options.BatchSize) FlushBlocking();
+        }
+
+        var deadlockBuffer = new List<DeadlockReport>();
+
+        void FlushDeadlocks()
+        {
+            project.InsertDeadlockBatch(runId, deadlockBuffer);
+            deadlockBuffer.Clear();
+        }
+
         void FlushStatements()
         {
+            // Avant les instructions du lot : une signature vue des deux cotes garde ainsi les
+            // dates qu'elle avait quand chaque rapport etait ecrit des son arrivee.
+            FlushBlocking();
             var prepared = new (NormalizedQuery Nq, string Text, NormalizedQuery Safe, bool SanitizeFailed)[pending.Count];
             Parallel.For(0, pending.Count, new ParallelOptions { MaxDegreeOfParallelism = parallelism }, i =>
             {
@@ -102,7 +129,7 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
                     // Le XML brut porte les input buffers en clair : meme porte que
                     // PrepareProc, donc meme condition.
                     var rawXml = VerbatimStatementTextAllowed ? xml : null;
-                    project.InsertBlockingBatch(runId, [Prepare(rep, rawXml)]);
+                    AddBlocking(Prepare(rep, rawXml, cache));
                     blocking++;
                 }
                 else
@@ -110,7 +137,8 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
                     var xml = EventMapper.ExtractDeadlockXml(ev);
                     var dl = xml is null ? null : DeadlockReportParser.Parse(xml, ev.Timestamp);
                     if (dl is null) { blockingParseFailures++; continue; }
-                    project.InsertDeadlockBatch(runId, [dl with { GraphXmlRedacted = VerbatimStatementTextAllowed ? dl.GraphXmlRedacted : "<redacted/>" }]);
+                    deadlockBuffer.Add(dl with { GraphXmlRedacted = VerbatimStatementTextAllowed ? dl.GraphXmlRedacted : "<redacted/>" });
+                    if (deadlockBuffer.Count >= options.BatchSize) FlushDeadlocks();
                     deadlocks++;
                 }
                 continue;
@@ -207,7 +235,7 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
                     // l'objet est de tout conserver, et sans recours — les tables health ne
                     // gardent que des scalaires.
                     var embRaw = VerbatimStatementTextAllowed ? reportXml : null;
-                    project.InsertBlockingBatch(runId, [Prepare(rep, embRaw) with { Source = "diagnostics" }]);
+                    AddBlocking(Prepare(rep, embRaw, cache) with { Source = "diagnostics" });
                     embeddedBlocking++;
                 }
                 continue;
@@ -227,6 +255,8 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
             }
         }
         if (pending.Count > 0) FlushStatements();
+        FlushBlocking();
+        FlushDeadlocks();
         if (planBuffer.Count > 0) project.InsertPlanProfileBatch(runId, planBuffer);
         if (diagSamples.Count > 0)
             project.InsertHealthCycles(runId, HealthCycleGrouper.Group(diagSamples));
@@ -266,9 +296,9 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
         return nq;
     }
 
-    private PreparedBlockingReport Prepare(BlockingReport rep, string? rawXml)
+    private PreparedBlockingReport Prepare(BlockingReport rep, string? rawXml, ConcurrentDictionary<string, NormalizedQuery> cache)
     {
-        return new PreparedBlockingReport(rep, PrepareProc(rep.Blocked), PrepareProc(rep.Blocking), rawXml);
+        return new PreparedBlockingReport(rep, PrepareProc(rep.Blocked, cache), PrepareProc(rep.Blocking, cache), rawXml);
     }
 
     private const string FallbackRedactedPlaceholder = "(unparseable inputbuf; redacted)";
@@ -284,11 +314,11 @@ public class IngestionService(DuckDbProject project, IngestionOptions options)
     /// <para>Composer dans ce sens, et pas l'inverse, garantit que la sanitisation ne peut jamais
     /// relâcher ce que la rédaction retenait : le comportement par défaut ne bouge pas.</para>
     /// </summary>
-    private PreparedBlockingProcess PrepareProc(BlockingProcess p)
+    private PreparedBlockingProcess PrepareProc(BlockingProcess p, ConcurrentDictionary<string, NormalizedQuery> cache)
     {
         if (string.IsNullOrEmpty(p.InputBufRaw))
             return new PreparedBlockingProcess(p, null, null);
-        var nq = QueryNormalizer.Normalize(p.InputBufRaw);
+        var nq = NormalizeCached(p.InputBufRaw, cache);
         var keyed = p with { InputBufFingerprint = nq.NormalizedHash };
 
         if (VerbatimStatementTextAllowed)

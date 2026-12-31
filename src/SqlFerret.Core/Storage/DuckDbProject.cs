@@ -215,7 +215,7 @@ public sealed partial class DuckDbProject : IDisposable
                 foreach (var p in r.Parameters) AppendParameter(parameters, id, p);
             }
         }
-        MergeSignatures(tx, rows);
+        MergeSignatures(tx, rows.Select(r => (r.Normalized, r.Event.CapturedAt)));
         tx.Commit();
     }
 
@@ -241,18 +241,18 @@ public sealed partial class DuckDbProject : IDisposable
             .AppendValue(p.Confidence)
             .EndRow();
 
-    private void MergeSignatures(DuckDBTransaction tx, IReadOnlyList<PreparedRow> rows)
+    private void MergeSignatures(DuckDBTransaction tx, IEnumerable<(NormalizedQuery Query, DateTime At)> seen)
     {
         // Une entrée par empreinte, dans l'ordre de première arrivée : la première ligne porte
         // la signature et first_seen_at, la dernière arrivée donne last_seen_at.
         var order = new List<string>();
-        var first = new Dictionary<string, PreparedRow>(StringComparer.Ordinal);
+        var first = new Dictionary<string, (NormalizedQuery Query, DateTime At)>(StringComparer.Ordinal);
         var last = new Dictionary<string, DateTime>(StringComparer.Ordinal);
-        foreach (var r in rows)
+        foreach (var s in seen)
         {
-            var h = r.Normalized.NormalizedHash;
-            if (first.TryAdd(h, r)) order.Add(h);
-            last[h] = r.Event.CapturedAt;
+            var h = s.Query.NormalizedHash;
+            if (first.TryAdd(h, s)) order.Add(h);
+            last[h] = s.At;
         }
 
         using (var c = Connection.CreateCommand())
@@ -271,11 +271,11 @@ public sealed partial class DuckDbProject : IDisposable
         {
             foreach (var h in order)
             {
-                var n = first[h].Normalized;
+                var n = first[h].Query;
                 stage.CreateRow()
                     .AppendValue(h).AppendValue(n.NormalizedSql).AppendValue(n.StatementKind)
                     .AppendValue(n.PrimaryTable).AppendValue(n.TargetObject)
-                    .AppendValue(first[h].Event.CapturedAt).AppendValue(last[h])
+                    .AppendValue(first[h].At).AppendValue(last[h])
                     .EndRow();
             }
         }
@@ -443,80 +443,64 @@ public sealed partial class DuckDbProject : IDisposable
         c.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// Écrit un lot de rapports de blocage dans une transaction, par l'appender, comme
+    /// <see cref="InsertBatch"/>. L'appender est positionnel : l'ordre des valeurs suit celui des
+    /// colonnes, <c>source</c> en dernier parce que la migration l'ajoute après <c>raw_xml</c>.
+    /// </summary>
     public void InsertBlockingBatch(long runId, IReadOnlyList<PreparedBlockingReport> reports)
     {
+        if (reports.Count == 0) return;
+        var signatures = new List<(NormalizedQuery, DateTime)>();
         using var tx = Connection.BeginTransaction();
-        foreach (var pr in reports)
+        using (var rows = Connection.CreateAppender("blocking_reports"))
+        using (var processes = Connection.CreateAppender("blocking_processes"))
         {
-            long id = NextBlockingReportId();
-            using (var c = Connection.CreateCommand())
+            foreach (var pr in reports)
             {
-                c.Transaction = tx;
-                // Liste de colonnes nommee, pas positionnelle : un INSERT positionnel casse a la
-                // premiere colonne ajoutee, et la migration ci-dessus en ajoute une.
-                c.CommandText = """
-                  INSERT INTO blocking_reports
-                        (report_id, run_id, captured_at, monitor_loop, database_id, raw_xml, source)
-                  VALUES ($id,$run,$ts,$loop,$db,$raw,$src)
-                  """;
-                Add(c, "$id", id); Add(c, "$run", runId); Add(c, "$ts", pr.Report.CapturedAt);
-                Add(c, "$loop", (object?)pr.Report.MonitorLoop); Add(c, "$db", (object?)pr.Report.DatabaseId);
-                Add(c, "$raw", (object?)pr.RawXml); Add(c, "$src", pr.Source);
-                c.ExecuteNonQuery();
+                long id = NextBlockingReportId();
+                var at = pr.Report.CapturedAt;
+                rows.CreateRow()
+                    .AppendValue(id).AppendValue(runId).AppendValue(at).AppendValue(pr.Report.MonitorLoop)
+                    .AppendValue(pr.Report.DatabaseId).AppendValue(pr.RawXml).AppendValue(pr.Source)
+                    .EndRow();
+                AppendBlockingProcess(processes, id, "blocked", pr.Blocked);
+                AppendBlockingProcess(processes, id, "blocking", pr.Blocking);
+                if (pr.Blocked.Normalized is { } blocked) signatures.Add((blocked, at));
+                if (pr.Blocking.Normalized is { } blocking) signatures.Add((blocking, at));
             }
-            InsertBlockingProcess(tx, id, "blocked", pr.Blocked, pr.Report.CapturedAt);
-            InsertBlockingProcess(tx, id, "blocking", pr.Blocking, pr.Report.CapturedAt);
         }
+        MergeSignatures(tx, signatures);
         tx.Commit();
     }
 
-    private void InsertBlockingProcess(DuckDBTransaction tx, long reportId, string role, PreparedBlockingProcess p, DateTime capturedAt)
+    private static void AppendBlockingProcess(DuckDBAppender a, long reportId, string role, PreparedBlockingProcess p)
     {
         var proc = p.Process;
-        using var c = Connection.CreateCommand(); c.Transaction = tx;
-        c.CommandText = """
-          INSERT INTO blocking_processes VALUES ($rid,$role,$spid,$ecid,$status,$wrr,$wrt,$oid,$hobt,
-            $wus,$lm,$iso,$tc,$app,$host,$login,$buf,$fp)
-          """;
-        Add(c, "$rid", reportId); Add(c, "$role", role); Add(c, "$spid", (object?)proc.Spid);
-        Add(c, "$ecid", (object?)proc.Ecid); Add(c, "$status", (object?)proc.Status);
-        Add(c, "$wrr", (object?)proc.WaitResourceRaw); Add(c, "$wrt", proc.WaitResourceType.ToString());
-        Add(c, "$oid", (object?)proc.ObjectId); Add(c, "$hobt", (object?)proc.HobtId);
-        Add(c, "$wus", (object?)proc.WaitTimeUs); Add(c, "$lm", (object?)proc.LockMode);
-        Add(c, "$iso", (object?)proc.IsolationLevel); Add(c, "$tc", (object?)proc.TranCount);
-        Add(c, "$app", (object?)proc.ClientApp); Add(c, "$host", (object?)proc.HostName);
-        Add(c, "$login", (object?)proc.LoginName); Add(c, "$buf", (object?)p.StoredInputBuf);
-        Add(c, "$fp", (object?)proc.InputBufFingerprint);
-        c.ExecuteNonQuery();
-        if (p.Normalized is { } n)
-        {
-            using var u = Connection.CreateCommand(); u.Transaction = tx;
-            u.CommandText = """
-              INSERT INTO normalized_queries
-                    (normalized_hash, normalized_sql, statement_kind, primary_table,
-                     target_object, normalizer_version, first_seen_at, last_seen_at)
-              VALUES ($h,$sql,$kind,$tbl,$obj,$ver,$ts,$ts)
-              ON CONFLICT (normalized_hash) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at
-              """;
-            Add(u, "$h", n.NormalizedHash); Add(u, "$sql", n.NormalizedSql); Add(u, "$kind", n.StatementKind);
-            Add(u, "$tbl", (object?)n.PrimaryTable); Add(u, "$obj", (object?)n.TargetObject);
-            Add(u, "$ver", QueryNormalizer.Version); Add(u, "$ts", capturedAt);
-            u.ExecuteNonQuery();
-        }
+        a.CreateRow()
+            .AppendValue(reportId).AppendValue(role).AppendValue(proc.Spid).AppendValue(proc.Ecid)
+            .AppendValue(proc.Status).AppendValue(proc.WaitResourceRaw)
+            .AppendValue(proc.WaitResourceType.ToString()).AppendValue(proc.ObjectId)
+            .AppendValue(proc.HobtId).AppendValue(proc.WaitTimeUs).AppendValue(proc.LockMode)
+            .AppendValue(proc.IsolationLevel).AppendValue(proc.TranCount).AppendValue(proc.ClientApp)
+            .AppendValue(proc.HostName).AppendValue(proc.LoginName).AppendValue(p.StoredInputBuf)
+            .AppendValue(proc.InputBufFingerprint)
+            .EndRow();
     }
 
+    /// <summary>Écrit un lot de deadlocks, par l'appender, comme <see cref="InsertBlockingBatch"/>.</summary>
     public void InsertDeadlockBatch(long runId, IReadOnlyList<DeadlockReport> reports)
     {
+        if (reports.Count == 0) return;
         using var tx = Connection.BeginTransaction();
-        foreach (var d in reports)
+        using (var rows = Connection.CreateAppender("deadlock_reports"))
         {
-            long id = NextDeadlockReportId();
-            using var c = Connection.CreateCommand(); c.Transaction = tx;
-            c.CommandText = "INSERT INTO deadlock_reports VALUES ($id,$run,$ts,$v,$p,$g)";
-            Add(c, "$id", id); Add(c, "$run", runId); Add(c, "$ts", d.CapturedAt);
-            Add(c, "$v", string.Join(',', d.VictimSpids)); Add(c, "$p", string.Join(',', d.ParticipantSpids));
-            Add(c, "$g", d.GraphXmlRedacted);
-            c.ExecuteNonQuery();
+            foreach (var d in reports)
+                rows.CreateRow()
+                    .AppendValue(NextDeadlockReportId()).AppendValue(runId).AppendValue(d.CapturedAt)
+                    .AppendValue(string.Join(',', d.VictimSpids)).AppendValue(string.Join(',', d.ParticipantSpids))
+                    .AppendValue(d.GraphXmlRedacted)
+                    .EndRow();
         }
         tx.Commit();
     }
