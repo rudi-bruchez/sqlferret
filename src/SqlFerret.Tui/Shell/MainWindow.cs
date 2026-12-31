@@ -138,7 +138,7 @@ public sealed class MainWindow : Window
             // ImportFinished is always raised BEFORE Completed, so when
             // Completed triggers Show(0) below, _importing is already false.
             view.ImportStarted += () => _importing = true;
-            view.ImportFinished += () => _importing = false;
+            view.ImportFinished += () => { _importing = false; _contentHost.Title = "Import"; };
             view.Completed += _ => Show(0);   // on success, switch back to Top Slow
 
             _contentHost.Title = "Import";
@@ -149,6 +149,20 @@ public sealed class MainWindow : Window
 
         _contentHost.Title = "Content";
         _contentHost.Add(new Label { Text = $"(view {railIndex})" });
+    }
+
+    /// <summary>
+    /// Refuses to close while an import is running, whichever key asked: the import writes through
+    /// the project connection, which Program disposes as soon as Run returns.
+    /// </summary>
+    protected override bool OnIsRunningChanging(bool oldIsRunning, bool newIsRunning)
+    {
+        if (!newIsRunning && _importing)
+        {
+            _contentHost.Title = "Import (still running: quit once it has finished)";
+            return true;
+        }
+        return base.OnIsRunningChanging(oldIsRunning, newIsRunning);
     }
 
     private void OpenDrillDown(QueryStat signature)
