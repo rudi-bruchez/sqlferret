@@ -91,19 +91,47 @@ future host can render it differently.
 | Section | Content |
 |---|---|
 | **Overview** | Report count, deadlock count, first and last timestamp |
-| **Wait times** | p50, p95 and max blocked wait, in microseconds |
+| **Waits** | Number of waits, total, p50, p95 and max, the share spent waiting on a shared lock, and the share spent behind a sleeping session with an open transaction |
+| **Head blockers** | Transactions at the head of a chain, ranked by the wait time they cause |
 | **Locality** | Blocked wait-resource type distribution, with percentages |
 | **Top objects** | Most contended `object_id` values |
-| **Top blockers** | Query shapes appearing as the blocker, ranked by incident count |
-| **Top blocked** | Query shapes appearing as the victim |
+| **Top blockers** | Query shapes appearing as the direct blocker, ranked by wait time |
+| **Top blocked** | Query shapes appearing as the victim, ranked by wait time |
 | **Lock modes** | Distribution over the blocked side |
 | **Isolation levels** | Distribution over the blocked side |
-| **Chains** | Per monitor loop: chain depth, head SPID, edge count |
+| **Chain depth** | Number of chains seen at each depth, over all monitor passes |
 | **Sample contention** | Up to `--samples` concrete incidents per top-blocker pattern, showing both sides |
 
 Everything except the samples is an aggregate, so the digest stays a fixed size regardless of how
 many reports the trace holds. That is the point: it is meant to be read in full, by a person or by
 a model.
+
+### Waits, not reports
+
+While a wait lasts, the engine emits a new report at every monitor pass. In one capture measured on
+2026-12-31, 91,108 reports described 143 waits. The digest therefore rebuilds the waits: same
+session, same transaction, same wait resource, and a new wait whenever the wait time goes down.
+Each wait counts once, at its longest observed value.
+
+### Head blockers
+
+A session that is itself blocked is not the cause of the sessions behind it. The digest follows
+each chain to its head and gives the whole wait time to that transaction. For each one it shows:
+
+- the share of reports where it was `sleeping` with an open transaction. Such a session runs
+  nothing and holds its locks until the application commits, rolls back or disconnects;
+- how long it was seen idle on the same last batch. This is a minimum, measured between two
+  reports. A long value means a transaction left open; a value near zero with a high sleeping share
+  means a long transaction made of many short batches;
+- its last statement, which is not necessarily the one that took the locks. A `NOLOCK` read at the
+  head of a chain took none of them: look for an earlier write in the same transaction.
+
+Reports without a blocking process, and blocking cycles, have no head. Their wait time is in the
+total and not in this list.
+
+These sections need the `transaction_id` column, filled since 0.6.0. In a project imported before,
+successive transactions of one session are merged, and the digest says so. Import the capture again
+to separate them.
 
 ### Chains
 
@@ -119,9 +147,9 @@ the one transaction whose behavior is worth changing.
 
 ### Reading the output
 
-Start with **locality** to learn what kind of problem you have, then **top blockers** to learn
-whose fault it is, then **chains** to learn whether it is one session or a pile-up, and only then
-open the **samples** to see actual statements.
+Start with the **waits** to learn how much time is at stake, then **head blockers** to learn which
+transactions cause it, then **locality** and **top blocked** to learn what the victims were doing,
+and only then open the **samples** to see actual statements.
 
 Going straight to the samples is tempting and usually misleading: the first incident you look at
 is rarely the representative one.
@@ -165,11 +193,19 @@ sqlferret export-events --project ./audits/prod --out ./exports/deadlocks --kind
 
 ```sql
 -- top blockers with total blocked time, not just incident count
+-- each report only adds the wait since the previous report of the same wait
+WITH v AS (
+  SELECT b.report_id, b.wait_time_us AS w,
+         lag(b.wait_time_us) OVER (PARTITION BY b.spid, b.ecid, b.transaction_id, b.wait_resource_raw
+                                   ORDER BY r.captured_at, r.report_id) AS prev
+  FROM blocking_processes b JOIN blocking_reports r USING (report_id)
+  WHERE b.role = 'blocked' AND coalesce(r.source, 'event') = 'event'
+)
 SELECT COALESCE(n.normalized_sql, p.inputbuf) AS blocker,
-       count(*) AS incidents,
-       sum(v.wait_time_us) / 1e6 AS victim_wait_s
+       count(*) AS reports,
+       sum(CASE WHEN v.w >= v.prev THEN v.w - v.prev ELSE v.w END) / 1e6 AS victim_wait_s
 FROM blocking_processes p
-JOIN blocking_processes v ON v.report_id = p.report_id AND v.role = 'blocked'
+JOIN v ON v.report_id = p.report_id
 LEFT JOIN normalized_queries n ON n.normalized_hash = p.inputbuf_fingerprint
 WHERE p.role = 'blocking'
 GROUP BY 1 ORDER BY victim_wait_s DESC LIMIT 20;
@@ -188,5 +224,6 @@ FROM blocking_processes WHERE role = 'blocked'
 GROUP BY 1 ORDER BY 2 DESC;
 ```
 
-A large `read committed` share on the blocked side, in a workload where snapshot isolation is
-available, is often the cheapest fix on the list.
+The isolation level alone does not say whether row versioning would help. Read committed snapshot
+removes the waits of readers, not those between writers: look at the shared-lock share of the wait
+time in the digest first.

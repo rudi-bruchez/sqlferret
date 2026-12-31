@@ -132,8 +132,8 @@ public class EventExportServiceTests
             Exec(db, "INSERT INTO blocking_reports (report_id, run_id, captured_at, monitor_loop, database_id, raw_xml) VALUES (1,1, TIMESTAMP '2026-06-01 10:00:00', 1, 7, '<r>one</r>')");
             Exec(db, "INSERT INTO blocking_reports (report_id, run_id, captured_at, monitor_loop, database_id, raw_xml) VALUES (2,1, TIMESTAMP '2026-06-02 10:00:00', 1, 7, '<r>two</r>')");
             Exec(db, "INSERT INTO blocking_reports (report_id, run_id, captured_at, monitor_loop, database_id, raw_xml) VALUES (3,1, TIMESTAMP '2026-06-03 10:00:00', 1, 9, '<r>three</r>')");
-            Exec(db, "INSERT INTO blocking_processes VALUES (1,'blocking',118,NULL,NULL,NULL,'Other',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'abc')");
-            Exec(db, "INSERT INTO blocking_processes VALUES (2,'blocking',119,NULL,NULL,NULL,'Other',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'xyz')");
+            Exec(db, "INSERT INTO blocking_processes (report_id, role, spid, wait_resource_type, inputbuf_fingerprint) VALUES (1,'blocking',118,'Other','abc')");
+            Exec(db, "INSERT INTO blocking_processes (report_id, role, spid, wait_resource_type, inputbuf_fingerprint) VALUES (2,'blocking',119,'Other','xyz')");
 
             var svc = new EventExportService(db.Connection);
 

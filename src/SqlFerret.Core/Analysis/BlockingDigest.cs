@@ -7,7 +7,7 @@ namespace SqlFerret.Core.Analysis;
 /// Pure data out (BlockingDigestResult) — no formatting.</summary>
 public class BlockingDigest(DuckDBConnection conn)
 {
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     public BlockingDigestResult Build(int samplesPerPattern = 5, int topK = 10)
     {
@@ -19,6 +19,7 @@ public class BlockingDigest(DuckDBConnection conn)
             .ToList();
         return new BlockingDigestResult(
             q.Overview(), q.Locality(), q.TopObjects(topK), topBlockers, q.TopBlocked(topK),
-            q.LockModes(), q.IsolationLevels(), q.WaitTimes(), q.Chains(), samples);
+            q.LockModes(), q.IsolationLevels(), q.WaitTimes(), q.ChainDepths(), samples,
+            q.HeadBlockers(topK));
     }
 }

@@ -9,7 +9,9 @@ public record BlockingProcess(
     long? ObjectId, long? HobtId,
     long? WaitTimeUs, string? LockMode, string? IsolationLevel, int? TranCount,
     string? ClientApp, string? HostName, string? LoginName,
-    string? InputBufRaw, string? InputBufFingerprint);
+    string? InputBufRaw, string? InputBufFingerprint,
+    // LastBatchCompleted est a l'heure locale du serveur, alors que CapturedAt est en UTC.
+    long? TransactionId = null, DateTime? LastBatchCompleted = null, string? DatabaseName = null);
 
 public record BlockingReport(
     DateTime CapturedAt, int? MonitorLoop, int? DatabaseId,

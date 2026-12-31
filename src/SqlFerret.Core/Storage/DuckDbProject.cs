@@ -123,6 +123,9 @@ public sealed partial class DuckDbProject : IDisposable
               ALTER TABLE ingestion_runs ADD COLUMN IF NOT EXISTS sql_text_sanitizer_version INTEGER;
               ALTER TABLE ingestion_runs ADD COLUMN IF NOT EXISTS sql_text_sanitize_failures BIGINT;
               ALTER TABLE blocking_reports ADD COLUMN IF NOT EXISTS source TEXT;
+              ALTER TABLE blocking_processes ADD COLUMN IF NOT EXISTS transaction_id BIGINT;
+              ALTER TABLE blocking_processes ADD COLUMN IF NOT EXISTS last_batch_completed TIMESTAMP;
+              ALTER TABLE blocking_processes ADD COLUMN IF NOT EXISTS database_name TEXT;
               ALTER TABLE ingestion_runs ADD COLUMN IF NOT EXISTS events_server_diagnostics BIGINT;
               ALTER TABLE ingestion_runs ADD COLUMN IF NOT EXISTS events_server_diagnostics_unhandled BIGINT;
               ALTER TABLE ingestion_runs ADD COLUMN IF NOT EXISTS server_diagnostics_parse_failures BIGINT;
@@ -485,6 +488,8 @@ public sealed partial class DuckDbProject : IDisposable
             .AppendValue(proc.IsolationLevel).AppendValue(proc.TranCount).AppendValue(proc.ClientApp)
             .AppendValue(proc.HostName).AppendValue(proc.LoginName).AppendValue(p.StoredInputBuf)
             .AppendValue(proc.InputBufFingerprint)
+            // Colonnes ajoutees par la migration, dans son ordre.
+            .AppendValue(proc.TransactionId).AppendValue(proc.LastBatchCompleted).AppendValue(proc.DatabaseName)
             .EndRow();
     }
 

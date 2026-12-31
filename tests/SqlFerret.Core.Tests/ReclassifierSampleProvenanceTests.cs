@@ -70,6 +70,9 @@ public class ReclassifierSampleProvenanceTests
           VALUES (1, {runId}, '2026-08-13', 0, 5);
 
           INSERT INTO blocking_processes
+                (report_id, role, spid, ecid, status, wait_resource_raw, wait_resource_type, object_id, hobt_id,
+                 wait_time_us, lock_mode, isolation_level, trancount, client_app, host_name, login_name,
+                 inputbuf, inputbuf_fingerprint)
           VALUES (1,'blocker',53,0,'suspended',null,'Unknown',null,null,
                   null,null,null,null,null,null,null,
                   $buf,'{hash}')
