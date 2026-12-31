@@ -520,8 +520,13 @@ switch (args[0])
                     return 1;
                 }
                 var mapArg = Arg("--map");
-                var fr = SqlFerret.Core.Obfuscation.ObfuscationRunner.RunFolder(inDir, outDir,
-                    string.IsNullOrWhiteSpace(mapArg) ? null : mapArg);
+                SqlFerret.Core.Obfuscation.FolderObfuscationResult fr;
+                try
+                {
+                    fr = SqlFerret.Core.Obfuscation.ObfuscationRunner.RunFolder(inDir, outDir,
+                        string.IsNullOrWhiteSpace(mapArg) ? null : mapArg);
+                }
+                catch (InvalidDataException ex) { Console.Error.WriteLine($"obfuscate-plan: {ex.Message}"); return 1; }
                 foreach (var fail in fr.Failures) Console.Error.WriteLine($"  skipped {fail}");
                 if (fr.FilesFound == 0)
                 {

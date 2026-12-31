@@ -19,6 +19,22 @@ an audit can always name the build that produced it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `query-store-import` writes its plans into `plans/qds/run_<id>/`. They were named by `plan_id`
+  alone, which is only unique inside one database: importing a second database into a project
+  replaced the plans of the first, whose rows then pointed at somebody else's. Plans already
+  replaced can only be recovered by importing again.
+- `obfuscate-plan --in-dir` extends an existing map instead of replacing it, and leaves it alone
+  when the folder holds no plan. The plans of an earlier run lost the only way back to their names.
+- `--from` and `--to` honour the zone they carry. A value ending in `Z` was shifted by the offset of
+  the machine.
+- The TUI no longer quits while an import is running, which cut the import short.
+
+### Added
+
+- The analysis commands warn on stderr when an import run of the project did not finish.
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

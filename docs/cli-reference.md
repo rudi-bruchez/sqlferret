@@ -24,6 +24,7 @@ yet; this page is the reference.
   database always holds microseconds. See [configuration.md](configuration.md).
 - **Time windows** accept either `--from`/`--to` (any invariant-culture datetime) or `--last N{h|d}`
   (`--last 24h`, `--last 7d`). The two forms are mutually exclusive. Omitting both means "no bound".
+  A bound is UTC unless it carries its own zone (`Z`, `+02:00`); the zone of the machine never matters.
 
 ---
 
@@ -94,6 +95,11 @@ ACTION to add to the capture session. This is the single most common capture mis
 **Re-importing.** Importing again into the same project appends a new run rather than replacing
 anything. Runs are numbered, plan artifacts are partitioned into `plans/profile/run_<id>/`, and
 analysis spans all runs.
+
+**An interrupted import.** The batches committed before the interruption stay in the project and are
+counted by every analysis. `top-slow`, `query`, `compare` and the `export-*` commands say so on
+stderr, naming the run. To get whole figures, import into a new project directory: importing again
+into the same one counts the first part twice.
 
 ---
 
@@ -467,6 +473,11 @@ same table keeps the same token across every file. Output mirrors the input tree
 By default the map is written *outside* `--out-dir`, as a sibling named `<out-dir-name>.map.json`.
 That is deliberate: the de-anonymization key must not travel inside the folder you are about to
 share. `--map` overrides the location.
+
+If the map already exists, it is read and extended, so the plans of an earlier run into the same
+folder stay recoverable and a name keeps its token. It therefore still holds the names of plans
+you have deleted since. A map that cannot be read stops the command, and a folder holding no
+`.sqlplan` leaves the map as it was.
 
 Exits 1 if any file failed, after processing the rest. Failures are listed on stderr.
 
