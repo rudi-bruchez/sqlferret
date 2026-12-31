@@ -154,6 +154,21 @@ public sealed partial class DuckDbProject : IDisposable
         Scalar($"SELECT count(*) FROM normalized_queries WHERE normalizer_version < {QueryNormalizer.Version}") > 0;
 
     /// <summary>
+    /// Les imports commencés et jamais terminés : processus tué, fichier illisible en cours de route.
+    /// Leurs lots validés restent dans la base et comptent dans toutes les analyses, d'où
+    /// l'avertissement que les hôtes en tirent.
+    /// </summary>
+    public IReadOnlyList<long> IncompleteRuns()
+    {
+        using var c = Connection.CreateCommand();
+        c.CommandText = "SELECT run_id FROM ingestion_runs WHERE finished_at IS NULL ORDER BY run_id";
+        using var r = c.ExecuteReader();
+        var runs = new List<long>();
+        while (r.Read()) runs.Add(r.GetInt64(0));
+        return runs;
+    }
+
+    /// <summary>
     /// L'identifiant qu'attribuera le prochain BeginRun, sans le consommer. Permet aux hôtes
     /// de résoudre le dossier d'artefacts du run avant de lancer l'ingestion.
     /// Idempotent : appels répétés sans BeginRun intercalé renvoient la même valeur.

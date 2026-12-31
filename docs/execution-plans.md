@@ -336,8 +336,8 @@ where the optimizer felt underserved, not what to create.
 
 ## Query Store plans
 
-`query-store-import` writes every plan it finds as a `.sqlplan` into `plans/`, with the path
-recorded in `qds_plans.sqlplan_path`. `--no-plans` skips the files while keeping the metadata.
+`query-store-import` writes every plan it finds as a `.sqlplan` into `plans/qds/run_<id>/`, with the
+path recorded in `qds_plans.sqlplan_path`. `--no-plans` skips the files while keeping the metadata.
 
 These are cached plans, not runtime observations, so they have no actual row counts and the
 findings rules are not applied to them. Their value is coverage: Query Store holds plans for

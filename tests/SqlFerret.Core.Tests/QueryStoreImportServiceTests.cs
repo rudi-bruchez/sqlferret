@@ -30,7 +30,7 @@ public class QueryStoreImportServiceTests
             c.CommandText = "SELECT count(*) FROM qds_runtime_stats"; Assert.True(Convert.ToInt64(c.ExecuteScalar()) > 0);
 
             if (result.PlanFilesWritten > 0)
-                Assert.True(Directory.GetFiles(Path.Combine(plansDir, "qds"), "*.sqlplan").Length > 0);
+                Assert.True(Directory.GetFiles(Path.Combine(plansDir, "qds", $"run_{result.RunId}"), "*.sqlplan").Length > 0);
         }
         finally
         {
@@ -54,5 +54,21 @@ public class QueryStoreImportServiceTests
             Assert.Contains("Query Store", ex.Message);
         }
         finally { if (File.Exists(dbPath)) File.Delete(dbPath); }
+    }
+
+    // plan_id is only unique inside one database's Query Store.
+    [Fact]
+    public void Two_runs_holding_the_same_plan_id_keep_their_own_file()
+    {
+        var plansDir = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var a = QueryStoreImportService.WritePlan(plansDir, runId: 1, planId: 7, "<A/>");
+            var b = QueryStoreImportService.WritePlan(plansDir, runId: 2, planId: 7, "<B/>");
+
+            Assert.Equal("<A/>", File.ReadAllText(Path.Combine(plansDir, a)));
+            Assert.Equal("<B/>", File.ReadAllText(Path.Combine(plansDir, b)));
+        }
+        finally { Directory.Delete(plansDir, true); }
     }
 }

@@ -42,7 +42,7 @@ limit is 50 rows.
 | `s` | Cycle the sort column |
 | `/` | Filter by text |
 | `Shift+C` | Choose visible columns |
-| `q` | Quit |
+| `q` | Quit, refused while an import is running |
 
 **Sort cycle** (`s`): `total_duration_us` → `p95_duration_us` → `max_duration_us` →
 `avg_duration_us` → back to total. This is the same allow-list `WorkloadQueries` enforces, and it

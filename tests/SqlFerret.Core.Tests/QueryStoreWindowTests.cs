@@ -56,4 +56,16 @@ public class QueryStoreWindowTests
     [Fact]
     public void Invalid_datetime_is_rejected()
         => Assert.Throws<ArgumentException>(() => QueryStoreWindow.Parse("not-a-date", null, null, Now));
+
+    // The kind is what fails on a machine in UTC, where the clock time alone would match anyway.
+    [Theory]
+    [InlineData("2026-07-01T10:00:00Z")]
+    [InlineData("2026-07-01T12:00:00+02:00")]
+    [InlineData("2026-07-01T10:00:00")]        // no zone: UTC, as documented
+    public void Explicit_bounds_are_utc_whatever_the_machine_zone(string from)
+    {
+        var w = QueryStoreWindow.Parse(from, null, null, Now);
+        Assert.Equal(new DateTime(2026, 7, 1, 10, 0, 0, DateTimeKind.Utc), w.From);
+        Assert.Equal(DateTimeKind.Utc, w.From!.Value.Kind);
+    }
 }

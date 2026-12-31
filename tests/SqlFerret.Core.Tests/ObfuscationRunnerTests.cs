@@ -355,4 +355,68 @@ public class ObfuscationRunnerTests
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
+
+    private static (string Base, string In, string Out) FolderPair()
+    {
+        var b = Path.Combine(Path.GetTempPath(), $"obfrerun_{Guid.NewGuid():N}");
+        var (i, o) = (Path.Combine(b, "in"), Path.Combine(b, "out"));
+        Directory.CreateDirectory(i);
+        return (b, i, o);
+    }
+
+    [Fact]
+    public void RunFolder_on_an_empty_folder_leaves_the_existing_map_alone()
+    {
+        var (baseDir, inDir, outDir) = FolderPair();
+        try
+        {
+            File.WriteAllText(Path.Combine(inDir, "a.sqlplan"), Plan("Customers"));
+            var mapPath = ObfuscationRunner.RunFolder(inDir, outDir).MapPath;
+            var before = File.ReadAllText(mapPath);
+
+            var empty = Directory.CreateDirectory(Path.Combine(baseDir, "empty")).FullName;
+            Assert.Equal(0, ObfuscationRunner.RunFolder(empty, outDir).FilesFound);
+
+            Assert.Contains("Customers", before);
+            Assert.Equal(before, File.ReadAllText(mapPath));
+        }
+        finally { Directory.Delete(baseDir, recursive: true); }
+    }
+
+    [Fact]
+    public void RunFolder_into_the_same_folder_extends_the_map_of_the_plans_already_there()
+    {
+        var (baseDir, inDir, outDir) = FolderPair();
+        try
+        {
+            File.WriteAllText(Path.Combine(inDir, "a.sqlplan"), Plan("Customers"));
+            ObfuscationRunner.RunFolder(inDir, outDir);
+            var second = Directory.CreateDirectory(Path.Combine(baseDir, "second")).FullName;
+            File.WriteAllText(Path.Combine(second, "b.sqlplan"), Plan("Orders"));
+
+            var map = ObfuscationMap.FromJson(File.ReadAllText(ObfuscationRunner.RunFolder(second, outDir).MapPath));
+
+            // Both plans are in the folder, so both names must be recoverable, under distinct tokens.
+            Assert.Equal("Table1", map.Token(NameKind.Table, "Customers"));
+            Assert.Equal("Table2", map.Token(NameKind.Table, "Orders"));
+            Assert.Contains("Table2", File.ReadAllText(Path.Combine(outDir, "b.anon.sqlplan")));
+        }
+        finally { Directory.Delete(baseDir, recursive: true); }
+    }
+
+    [Fact]
+    public void RunFolder_refuses_to_replace_a_map_it_cannot_read()
+    {
+        var (baseDir, inDir, outDir) = FolderPair();
+        try
+        {
+            File.WriteAllText(Path.Combine(inDir, "a.sqlplan"), Plan("Customers"));
+            var mapPath = ObfuscationRunner.DefaultFolderMapPath(outDir);
+            File.WriteAllText(mapPath, "{ truncated");
+
+            Assert.Throws<InvalidDataException>(() => ObfuscationRunner.RunFolder(inDir, outDir));
+            Assert.Equal("{ truncated", File.ReadAllText(mapPath));
+        }
+        finally { Directory.Delete(baseDir, recursive: true); }
+    }
 }

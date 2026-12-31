@@ -64,7 +64,12 @@ public static class ObfuscationRunner
             .ToList();
 
         var filesFound = files.Count;
-        var map = new ObfuscationMap();
+        var resolvedMapPath = mapPath ?? DefaultFolderMapPath(outDir);
+        if (filesFound == 0) return new FolderObfuscationResult(0, 0, 0, 0, resolvedMapPath, []);
+
+        // The plans of an earlier run may still be in outDir, and this file is the only way back to
+        // their names: extend it, never replace it.
+        var map = LoadMap(resolvedMapPath);
         var filesProcessed = 0;
         var filesFailed = 0;
         var failures = new List<string>();
@@ -91,7 +96,6 @@ public static class ObfuscationRunner
             }
         }
 
-        var resolvedMapPath = mapPath ?? DefaultFolderMapPath(outDir);
         var mapDir = Path.GetDirectoryName(resolvedMapPath);
         // GetDirectoryName returns "" (not null) for a bare filename; CreateDirectory("") throws
         // (review fix #12). Only create a directory when there actually is one.
@@ -100,6 +104,17 @@ public static class ObfuscationRunner
         File.WriteAllText(resolvedMapPath, map.ToJson());
 
         return new FolderObfuscationResult(filesFound, filesProcessed, filesFailed, map.Entries().Count(), resolvedMapPath, failures);
+    }
+
+    private static ObfuscationMap LoadMap(string path)
+    {
+        if (!File.Exists(path)) return new ObfuscationMap();
+        try { return ObfuscationMap.FromJson(File.ReadAllText(path)); }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            throw new InvalidDataException(
+                $"cannot read the existing map {path}; move it away, or choose another --out-dir or --map", ex);
+        }
     }
 
     /// <summary>

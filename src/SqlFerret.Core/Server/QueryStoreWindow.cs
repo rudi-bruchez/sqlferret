@@ -26,7 +26,10 @@ public readonly record struct QueryStoreWindow(DateTime? From, DateTime? To)
     private static DateTime? ParseDate(string? s)
     {
         if (string.IsNullOrWhiteSpace(s)) return null;
-        if (!DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        // Everything these bounds are compared to is UTC. Without the styles, a value carrying a zone
+        // is converted to the machine's own time and then read as UTC.
+        if (!DateTime.TryParse(s, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
             throw new ArgumentException($"invalid datetime: '{s}'");
         return dt;
     }

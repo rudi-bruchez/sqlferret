@@ -19,6 +19,38 @@ an audit can always name the build that produced it.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-31
+
+This release fixes four ways of losing data or reading the wrong one: Query Store plans
+overwritten by a second import, obfuscation maps overwritten by a second run, time windows shifted
+by the zone of the machine, and an import cut short by quitting the TUI. The analysis commands also
+say when a project holds only part of a capture.
+
+### Added
+
+- `top-slow`, `query`, `compare` and the `export-*` commands warn on stderr when an import run of
+  the project did not finish. The rows it had written are still counted.
+
+### Fixed
+
+- `query-store-import` writes its plans into `plans/qds/run_<id>/`. They were named by `plan_id`
+  alone, which is only unique inside one database: importing a second database into a project
+  replaced the plans of the first, whose rows then pointed at the plans of the second.
+- `obfuscate-plan --in-dir` extends an existing map instead of replacing it, and leaves it alone
+  when the folder holds no plan. The plans of an earlier run lost the only way back to their names.
+  A map that cannot be read now stops the command.
+- `--from` and `--to` honor the zone they carry. A value ending in `Z`, or carrying an offset, was
+  shifted by the offset of the machine: from Paris in summer, `10:00Z` selected from 12:00 UTC. A
+  value without a zone was read as UTC and still is.
+- The TUI no longer quits while an import is running, which cut the import short.
+
+### Upgrading
+
+- If a project holds several `query-store-import` runs, plans sharing a `plan_id` were overwritten.
+  Import those databases again to get them back.
+- If you ran `query-store-import` or `export-events` with a zone in `--from` or `--to`, on a machine
+  not in UTC, run it again: the window was not the one you asked for.
+
 ## [0.6.0] - 2026-12-31
 
 ### Added
@@ -311,6 +343,7 @@ no .NET runtime, no agent on the SQL Server.
 - **`project.json` recorded `ToolVersion: 1.0.0.0`** — an SDK default nobody chose — for
   every project ever created, so the provenance field said nothing.
 
+[0.6.1]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.6.1
 [0.6.0]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.6.0
 [0.5.3]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.3
 [0.5.2]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.2

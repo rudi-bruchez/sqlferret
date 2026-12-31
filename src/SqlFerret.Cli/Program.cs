@@ -45,6 +45,16 @@ AuditProject? OpenProject()
     return ap;
 }
 
+// Said on stderr by every command that analyzes a project: the batches an interrupted import had
+// committed are counted like any other, and nothing in the figures shows it.
+void WarnIncompleteRuns(DuckDbProject db, string projectDir)
+{
+    foreach (var run in db.IncompleteRuns())
+        Console.Error.WriteLine(
+            $"warning: import run {run} did not finish; {projectDir} holds only part of that capture, and its " +
+            "rows are counted. Importing it again adds a run and counts them twice: use a new project directory.");
+}
+
 if (args.Length == 0)
 {
     Console.Error.WriteLine("usage: import <path> --project <dir> [--redaction off|hash|masked|full] [--sanitize-sql-text raw|literals] | top-slow --project <dir> | export-blocking --project <dir> [...] | query-store-import --project <dir> [--conn <s>] [--database <db>] [--no-plans] [--from <dt> --to <dt> | --last <N>{h|d}] | export-events --project <dir> --out <dir> [--kind blocking|deadlock|both] [--from <dt> --to <dt> | --last <N>{h|d}] [--fingerprint <hash>] [--database <id>] [--limit <n>] | obfuscate-plan (--in <file> --out <file> | --in-dir <dir> --out-dir <dir> [--map <file>] | --project <dir> --plan-id <id>) | export-health --project <dir> [--format json|md|both] [--out <file>] [--limit <n>] | query --project <dir> (--sql <texte> | --file <chemin>) [--format table|csv|json|md] [--limit <n> (defaut 1000) | --no-limit] [--raw] | reclassify --project <dir> [--force] | compare --base <dir> --target <dir> [--database <name>] [--format json|md|both] [--out <file>] [--limit <n>]");
@@ -151,6 +161,7 @@ switch (args[0])
             using var db = project.OpenDb();
             var q = new WorkloadQueries(db.Connection);
             var rows = q.TopSlow(limit, "total_duration_us", Array.Empty<FilterRule>());
+            WarnIncompleteRuns(db, Arg("--project"));
             foreach (var s in rows)
                 Console.WriteLine(
                     $"{s.StatementKind,-7} {s.Count,8}  total={DisplayFormat.Duration(s.TotalDurationUs, project.Config.DurationUnit),-12}  {Trim(s.NormalizedSql)}");
@@ -174,6 +185,7 @@ switch (args[0])
             var limit = int.TryParse(Arg("--limit", "10"), out var lv) && lv > 0 ? lv : 10;
 
             using var db = project.OpenDb();
+            WarnIncompleteRuns(db, Arg("--project"));
             var envelope = new SqlFerret.Core.Analysis.HealthDigest(db.Connection).Build(limit);
 
             var json = System.Text.Json.JsonSerializer.Serialize(envelope,
@@ -293,6 +305,11 @@ switch (args[0])
                         Path.Combine(baseFull, "sqlferret.duckdb"), Path.Combine(targetFull, "sqlferret.duckdb"))
                     .Run(new CompareOptions(limit, db.Length > 0 ? db : null, new CompareThresholds()));
                 envelope = new CompareDigestEnvelope(ProjectComparison.SchemaVersion, DateTime.UtcNow, digest);
+                foreach (var dir in (string[])[baseFull, targetFull])
+                {
+                    using var side = DuckDbProject.OpenReadOnly(Path.Combine(dir, "sqlferret.duckdb"));
+                    WarnIncompleteRuns(side, dir);
+                }
             }
             catch (CompareRefusedException ex) { Console.Error.WriteLine(ex.Message); return 1; }
             catch (DuckDB.NET.Data.DuckDBException ex) { Console.Error.WriteLine($"compare: {ex.Message}"); return 1; }
@@ -335,6 +352,7 @@ switch (args[0])
             { Console.Error.WriteLine("export-blocking: invalid --out path"); return 1; }
 
             using var db = project.OpenDb();
+            WarnIncompleteRuns(db, Arg("--project"));
 
             if (full)
             {
@@ -452,6 +470,7 @@ switch (args[0])
                 Console.Error.WriteLine("export-events: --fingerprint/--database apply to blocking only; ignored for deadlock events");
 
             using var db = project.OpenDb();
+            WarnIncompleteRuns(db, Arg("--project"));
             var svc = new EventExportService(db.Connection);
             var opts = new EventExportOptions(outDir, kind, window, fingerprint, dbId, limit);
 
@@ -501,8 +520,13 @@ switch (args[0])
                     return 1;
                 }
                 var mapArg = Arg("--map");
-                var fr = SqlFerret.Core.Obfuscation.ObfuscationRunner.RunFolder(inDir, outDir,
-                    string.IsNullOrWhiteSpace(mapArg) ? null : mapArg);
+                SqlFerret.Core.Obfuscation.FolderObfuscationResult fr;
+                try
+                {
+                    fr = SqlFerret.Core.Obfuscation.ObfuscationRunner.RunFolder(inDir, outDir,
+                        string.IsNullOrWhiteSpace(mapArg) ? null : mapArg);
+                }
+                catch (InvalidDataException ex) { Console.Error.WriteLine($"obfuscate-plan: {ex.Message}"); return 1; }
                 foreach (var fail in fr.Failures) Console.Error.WriteLine($"  skipped {fail}");
                 if (fr.FilesFound == 0)
                 {
@@ -660,6 +684,7 @@ switch (args[0])
 
                 if (db.HasStaleClassification())
                     Console.Error.WriteLine(StaleClassificationNote);
+                WarnIncompleteRuns(db, Arg("--project"));
             }
             catch (Exception ex) { Console.Error.WriteLine($"query: {ex.Message}"); return 1; }
             return 0;
