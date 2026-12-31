@@ -32,7 +32,7 @@ Done in 0.6.0: waits instead of reports, ranking by wait time, head blockers wit
 
 ## Interruption
 
-An import stopped by `kill` leaves a project that `export-blocking` reads without a warning, although it holds only part of the capture. Mark a run as incomplete until it ends, and say so in every export.
+The analysis commands warn on stderr when a run did not finish. Still open: say it inside the exported file too, which is what gets shared.
 
 ## Overlap with ShareLock
 
