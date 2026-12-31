@@ -171,6 +171,9 @@ Two rows per report, one `blocked` and one `blocking`.
 | `client_app`, `host_name`, `login_name` | TEXT | |
 | `inputbuf` | TEXT | The input buffer. Subject to the same redaction gate as `raw_xml`. |
 | `inputbuf_fingerprint` | TEXT | Normalized-query hash of the input buffer, joinable to `normalized_queries` |
+| `transaction_id` | BIGINT | `xactid` in the report. NULL on runs imported before 0.6.0, like the two columns below |
+| `last_batch_completed` | TIMESTAMP | In the **server's local time**, whereas `captured_at` is UTC: do not subtract one from the other |
+| `database_name` | TEXT | Current database of the process |
 
 `inputbuf_fingerprint` is what makes "which query shape blocks the most" answerable: the input
 buffer goes through the same normalizer as everything else.

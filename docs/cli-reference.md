@@ -360,9 +360,10 @@ sqlferret export-blocking --project <dir> [--format json|md|both] [--samples <n>
 | `--out <file>` | stdout | Destination file. Path-traversal segments (`..`) are rejected. |
 | `--full` | off | Ignore the digest entirely and dump **every** blocking report as NDJSON, one JSON object per line. |
 
-The digest contains: overview and time window, deadlock count, wait-time percentiles, locality by
-wait-resource type, top contended objects, top blocker and top blocked query shapes, lock-mode and
-isolation-level distributions, blocking chains, and the sample incidents. It is deliberately
+The digest contains: overview and time window, deadlock count, waits and their distribution, the
+transactions at the head of the chains, locality by wait-resource type, top contended objects, top
+blocker and top blocked query shapes, lock-mode and isolation-level distributions, chain depths, and
+the sample incidents. It is deliberately
 bounded so it fits in a human's attention span or a model's context window.
 
 `--full` is the opposite: unbounded, ordered, and meant for a file rather than a terminal.

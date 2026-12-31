@@ -37,7 +37,10 @@ public static class BlockingReportParser
             IsolationLevel: (string?)p.Attribute("isolationlevel"), TranCount: IntAttr(p, "trancount"),
             ClientApp: (string?)p.Attribute("clientapp"), HostName: (string?)p.Attribute("hostname"),
             LoginName: (string?)p.Attribute("loginname"),
-            InputBufRaw: p.Element("inputbuf")?.Value.Trim(), InputBufFingerprint: null);
+            InputBufRaw: p.Element("inputbuf")?.Value.Trim(), InputBufFingerprint: null,
+            TransactionId: long.TryParse((string?)p.Attribute("xactid"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var x) ? x : null,
+            LastBatchCompleted: DateTime.TryParse((string?)p.Attribute("lastbatchcompleted"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var done) ? done : null,
+            DatabaseName: (string?)p.Attribute("currentdbname"));
         return new Parsed(proc, wr.DatabaseId);
     }
 

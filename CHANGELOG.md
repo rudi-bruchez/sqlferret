@@ -19,6 +19,24 @@ an audit can always name the build that produced it.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+### Added
+
+- `export-blocking` lists the transactions at the head of the blocking chains, ranked by the wait
+  time they cause, with the share of reports where they were sleeping with an open transaction and
+  how long they were seen idle. It also gives the share of the wait time spent on shared locks,
+  which tells whether read committed snapshot could help.
+- `blocking_processes` stores `transaction_id`, `last_batch_completed` and `database_name`.
+  Existing projects get the columns empty; import the capture again to fill them.
+
+### Changed
+
+- The blocking digest counts waits instead of reports. A wait is reported again at every monitor
+  pass, so one long wait looked like thousands of incidents and pulled the percentiles up. Top
+  blockers and top blocked are ranked by wait time. Chains are summarized by depth instead of one
+  line per monitor pass. The JSON envelope moves to `SchemaVersion` 2: `Chains` changes shape.
+
 ## [0.5.3] - 2026-12-31
 
 ### Changed
@@ -293,6 +311,7 @@ no .NET runtime, no agent on the SQL Server.
 - **`project.json` recorded `ToolVersion: 1.0.0.0`** — an SDK default nobody chose — for
   every project ever created, so the provenance field said nothing.
 
+[0.6.0]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.6.0
 [0.5.3]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.3
 [0.5.2]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.2
 [0.5.1]: https://github.com/rudi-bruchez/sqlferret/releases/tag/v0.5.1

@@ -19,26 +19,16 @@ capture A took 29 min 22 s with 0.5.2 and takes 17 s now, and a single file of 1
 
 `InsertDeadlockBatch` had the same shape, one transaction per deadlock, and was fixed the same way.
 
-## Waits instead of reports
+## Waits and head blockers
 
-The engine emits a report every threshold interval while a wait lasts. The digest counts reports, so one long wait looks like thousands of incidents, and percentiles of `wait_time_us` are biased toward long waits.
+Done in 0.6.0: waits instead of reports, ranking by wait time, head blockers with their state and observed idle time, share of the wait time on shared locks, chain depths instead of one line per monitor pass, and the `transaction_id`, `last_batch_completed` and `database_name` columns. On the three captures, the digest gives the same totals as an analysis made separately from the raw XML.
 
-- Build a waits table or view: session, ecid, transaction id, wait resource, new wait when the wait time goes down. Keep the maximum wait time.
-- Rank on total wait time, and show the number of waits next to the number of reports.
-- Fix the example in `blocking.md` that sums `wait_time_us` over reports: it counts the same wait many times.
+## Still open
 
-## Columns to store
-
-The parser drops fields the analysis needed. Add for both processes: `xactid`, `lastbatchstarted`, `lastbatchcompleted`, `lasttranstarted`, `transactionname`, `currentdbname`, `lockTimeout`, and the execution stack (sql handle and offsets).
-
-## Digest
-
-- Head blockers: rank by the transaction at the head of the chain. Today a victim that blocks others ranks as a top blocker.
-- Blocker state: show `sleeping` with an open transaction and its idle time. In this capture it explained 94% of the attributed wait time, and the digest does not mention it.
-- Chains: one line per monitor loop floods the output (a digest covering 4,621 reports weighed 138 KB). Group by head blocker and transaction.
 - Coverage: list the gaps in the capture.
-- Read share: percentage of the wait time where the blocked side requests a shared lock, to support or rule out RCSI. `blocking.md` suggests RCSI from the isolation level alone, which would have been wrong here.
 - Top objects: empty when every wait is a `KEY`. Fall back to the hobt id.
+- Columns not stored: `lasttranstarted`, `transactionname`, `lockTimeout`, and the execution stack (sql handle and offsets).
+- `deadlock_reports.victim_spids` is always empty: the parser does not resolve the victim's process id to its spid.
 
 ## Interruption
 
