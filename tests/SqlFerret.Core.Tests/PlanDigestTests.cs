@@ -149,10 +149,13 @@ public class PlanDigestTests
             db.FinalizePlanRun(runId);
 
             var digestRows = db.ReadPlanDigestRows(runId);
+            Assert.Equal(2, digestRows.Count);
             foreach (var r in digestRows)
             {
-                if (r.First is { } f) Assert.True(File.Exists(Path.Combine(dir, f.Path)), f.Path);
-                if (r.Worst is { } w) Assert.True(File.Exists(Path.Combine(dir, w.Path)), w.Path);
+                Assert.NotNull(r.First);
+                Assert.NotNull(r.Worst);
+                Assert.True(File.Exists(Path.Combine(dir, r.First.Path)), r.First.Path);
+                Assert.True(File.Exists(Path.Combine(dir, r.Worst.Path)), r.Worst.Path);
             }
         }
         finally { if (File.Exists(path)) File.Delete(path); Directory.Delete(dir, true); }
