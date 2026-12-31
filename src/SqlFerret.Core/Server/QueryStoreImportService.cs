@@ -57,7 +57,7 @@ public class QueryStoreImportService(string connectionString, DuckDbProject db, 
             var planXml = S(r, 12);
             if (opts.WritePlans && planXml is not null) // skip plans with no captured XML (NULL query_plan)
             {
-                try { path = WritePlan(planId, planXml); ok = true; plansWritten++; }
+                try { path = WritePlan(plansFolder, runId, planId, planXml); ok = true; plansWritten++; }
                 catch { planFailures++; }
             }
             return new QdsPlanRow(planId, Convert.ToInt64(r.GetValue(1)), S(r, 2), S(r, 3),
@@ -85,12 +85,14 @@ public class QueryStoreImportService(string connectionString, DuckDbProject db, 
 
     // ---- plan file writing ----------------------------------------------------------------------
 
-    private string? WritePlan(long planId, string xml)
+    internal static string WritePlan(string plansFolder, long runId, long planId, string xml)
     {
-        var dir = Path.Combine(plansFolder, "qds");
+        // plan_id is only unique inside one database's Query Store: without the run, importing a
+        // second database, or the same one after a clear, would replace the first one's plans.
+        var dir = Path.Combine(plansFolder, "qds", $"run_{runId}");
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, $"{planId}.sqlplan"), xml);
-        return $"qds/{planId}.sqlplan";
+        return $"qds/run_{runId}/{planId}.sqlplan";
     }
 
     // ---- source SQL (window-filtered; see note about exact column names) ------------------------
